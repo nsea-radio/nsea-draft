@@ -2,7 +2,7 @@
 # always matches main. Requires two repository secrets (Settings > Secrets
 # and variables > Actions): FTP_USERNAME and FTP_PASSWORD. Until they are
 # set, the deploy step skips cleanly instead of failing.
-name: Deploy to nsea.com/nextgen
+name: Deploy to nsea.com (root + /nextgen)
 
 on:
   push:
@@ -47,3 +47,29 @@ jobs:
             **/.git*/**
             **/__pycache__/**
             .github/**
+
+      # Production root cutover (2026-12-02): the next-gen site IS the live
+      # site. Legacy files are left in place (backed up to the NSEA Shared
+      # Drive, Website folder, nsea.com-root-backup-2026-12-02.zip); this
+      # sync only uploads/updates repo files and never deletes untracked
+      # legacy files.
+      - name: Sync site to / (production root)
+        if: steps.creds.outputs.have == 'true'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ftp.ord1-1.websitesettings.com
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftp
+          local-dir: ./
+          server-dir: /
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/__pycache__/**
+            .github/**
+            **/.DS_Store
+            tools/**
+            docs/**
+            README.md
+            EDITING.md
