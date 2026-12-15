@@ -1,0 +1,81 @@
+# Rebuilds the home-page "News & Notices" list from the Google Sheet the
+# Leadership Team edits, then deploys.
+#
+#   Sheet: NSEA Shared Drive > Website > "NSEA Website - News & Notices"
+#   https://docs.google.com/spreadsheets/d/1eX0VNYavcN4EkWOjJuxyJrTA-oN4lUSPJaPgEIFdjP8/edit
+#
+# Manual only, on purpose: somebody edits the sheet, somebody runs this.
+# Nothing a contributor types reaches nsea.com until this is run.
+#
+# Note the explicit deploy dispatch at the end. A push made with GITHUB_TOKEN
+# deliberately does not trigger other workflows, so deploy-nextgen.yml would
+# never fire on its own here. It has to be called.
+name: Publish News & Notices
+
+on:
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: "Check the sheet for mistakes without changing the website"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: publish-announcements
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check the sheet
+        run: python3 tools/announcements.py --check
+
+      - name: Rebuild announcements
+        if: ${{ inputs.check_only == false }}
+        run: python3 tools/announcements.py
+
+      - name: Commit if anything changed
+        id: commit
+        if: ${{ inputs.check_only == false }}
+        run: |
+          if git diff --quiet -- index.html; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "The website already matches the sheet. Nothing to deploy."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git commit -m "News & Notices: publish from sheet (requested by @${{ github.actor }})"
+          git push
+
+      - name: Deploy to nsea.com
+        if: ${{ inputs.check_only == false && steps.commit.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run deploy-nextgen.yml --ref main
+
+      - name: Summary
+        run: |
+          {
+            echo "### News & Notices"
+            if [ "${{ inputs.check_only }}" = "true" ]; then
+              echo "Checked the sheet only. The website was not changed."
+            elif [ "${{ steps.commit.outputs.changed }}" = "true" ]; then
+              echo "Published. The site deploy was started; give it a minute or two."
+            else
+              echo "The website already matched the sheet. Nothing to do."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

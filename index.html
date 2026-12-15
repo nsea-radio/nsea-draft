@@ -436,13 +436,21 @@
     <h2 style="margin-bottom: 4px;">News &amp; Notices</h2>
 
     <!-- ===================================================================
-         HOW TO ADD AN ANNOUNCEMENT
-         Copy one <li class="announce-item"> block and put it at the TOP of
-         the list. Newest first. Keep datetime="YYYY-MM-DD" accurate - it is
-         what screen readers and search engines read. Remove old entries
-         once they are no longer timely.
+         DO NOT EDIT THE ANNOUNCEMENTS BELOW BY HAND.
+
+         Everything between ANNOUNCEMENTS:BEGIN and ANNOUNCEMENTS:END is
+         generated from a Google Sheet by tools/announcements.py and will be
+         overwritten the next time it runs.
+
+         To change what appears here, edit the sheet:
+           NSEA Shared Drive > Website > "NSEA Website - News & Notices"
+           https://docs.google.com/spreadsheets/d/1eX0VNYavcN4EkWOjJuxyJrTA-oN4lUSPJaPgEIFdjP8/edit
+         The sheet's first tab explains every column.
+
+         Then run the "Publish News & Notices" workflow in GitHub Actions.
          =================================================================== -->
     <ul class="announce-list">
+      <!-- ANNOUNCEMENTS:BEGIN -->
 
       <li class="announce-item">
         <div class="announce-date"><time datetime="2027-02-22">Feb 22, 2027</time></div>
@@ -468,6 +476,7 @@
         </div>
       </li>
 
+      <!-- ANNOUNCEMENTS:END -->
     </ul>
   </div>
 </section>
