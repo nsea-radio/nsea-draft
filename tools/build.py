@@ -25,6 +25,7 @@ data/roster.csv get a named attendance row.
 import csv
 import json
 import pathlib
+import re
 import sys
 from collections import Counter, defaultdict
 
@@ -86,6 +87,183 @@ def load_roster(rows):
         fail("data/roster.csv: " + "; ".join(problems))
 
     return shown, index
+
+
+# ---------------------------------------------------------------------------
+# Google Forms source (tools/form_responses.csv) -- one response per net.
+# The form spec and the check-in shorthand live in tools/NETLOG-FORM.md.
+# Like net_log.csv, this export is never committed (tools/*.csv is ignored).
+
+# Our logical fields -> accepted header prefixes. Forms uses the question
+# title as the CSV header, so match loosely and case-insensitively.
+FORM_COLUMNS = {
+    "net_date": ("net date",),
+    "net_control": ("net control",),
+    "scribe": ("scribe",),
+    "checkins": ("check-ins", "check ins", "checkins"),
+    "visitors": ("visitors",),
+}
+
+
+def _blank_row(net_date, unit=""):
+    """A row shaped exactly like a net_log.csv row, so everything downstream
+    (build_nets, build_attendance) is source-agnostic."""
+    return {
+        "net_date": net_date,
+        "unit": unit,
+        "checkin": "",
+        "radio_type": "",
+        "role": "",
+        "traffic": "",
+        "visitor_callsign": "",
+        "visitor_name": "",
+        "visitor_location": "",
+    }
+
+
+def _norm_date(raw):
+    """YYYY-MM-DD passes through; Forms' M/D/YYYY is converted. Else None."""
+    raw = raw.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        return raw
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", raw)
+    if m:
+        mm, dd, yyyy = m.groups()
+        return f"{yyyy}-{int(mm):02d}-{int(dd):02d}"
+    return None
+
+
+def _form_cols(fieldnames):
+    """Map logical keys to the actual response-sheet headers."""
+    cols = {}
+    for name in fieldnames or []:
+        low = (name or "").strip().lower()
+        for key, prefixes in FORM_COLUMNS.items():
+            if key not in cols and any(low.startswith(p) for p in prefixes):
+                cols[key] = name
+    missing = [k for k in ("net_date", "checkins") if k not in cols]
+    if missing:
+        fail(
+            f"form_responses.csv: missing column(s) {missing}; "
+            f"headers seen: {fieldnames}"
+        )
+    return cols
+
+
+def parse_checkin_line(line, net_date):
+    """One shorthand line -> one legacy-shaped row.
+
+    Grammar: UNIT [L] [M|P|B|CS] [T], flags in any order, separated by
+    spaces or commas. L = late, T = passed traffic, letters = radio type.
+    """
+    tokens = [t for t in re.split(r"[,\s]+", line.strip()) if t]
+    unit = tokens[0]
+    if not unit.isdigit():
+        raise ValueError(f"expected a unit number first, got {unit!r}")
+    row = _blank_row(net_date, unit)
+    row["checkin"] = "Y"
+    for tok in tokens[1:]:
+        up = tok.upper()
+        if up == "L":
+            row["checkin"] = "L"
+        elif up == "T":
+            row["traffic"] = "Y"
+        elif up in RADIO_TYPES:
+            if row["radio_type"]:
+                raise ValueError(f"two radio types in {line!r}")
+            row["radio_type"] = up
+        else:
+            raise ValueError(
+                f"unknown flag {tok!r} in {line!r} (allowed: L, T, M, P, B, CS)"
+            )
+    return row
+
+
+def parse_visitor_line(line, net_date):
+    """'CALLSIGN, Name, Location' (name/location optional)."""
+    parts = [p.strip() for p in line.split(",")]
+    row = _blank_row(net_date)
+    row["visitor_callsign"] = parts[0]
+    if len(parts) > 1:
+        row["visitor_name"] = parts[1]
+    if len(parts) > 2:
+        row["visitor_location"] = ", ".join(parts[2:])
+    return row
+
+
+def load_form_responses(path):
+    """Google Forms responses (one per net) -> (legacy rows, net dates).
+
+    All problems across the whole file are collected and reported at once,
+    then the build fails -- a bad line must never be silently dropped.
+    """
+    rows, seen_dates, problems = [], set(), []
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        cols = _form_cols(reader.fieldnames)
+        responses = list(reader)
+
+    for lineno, resp in enumerate(responses, start=2):  # header is line 1
+
+        def cell(key):
+            return (resp.get(cols[key], "") or "").strip() if key in cols else ""
+
+        date = _norm_date(cell("net_date"))
+        if not date:
+            problems.append(
+                f"response {lineno}: bad or missing net date {cell('net_date')!r}"
+            )
+            continue
+        if date in seen_dates:
+            problems.append(
+                f"response {lineno}: second response for net {date} "
+                "(edit the first response instead of submitting again)"
+            )
+            continue
+        seen_dates.add(date)
+
+        net_rows, units = [], {}
+        for line in cell("checkins").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = parse_checkin_line(line, date)
+            except ValueError as err:
+                problems.append(f"net {date}: {err}")
+                continue
+            if row["unit"] in units:
+                problems.append(f"net {date}: unit {row['unit']} listed twice")
+                continue
+            units[row["unit"]] = row
+            net_rows.append(row)
+
+        # Net control and scribe are on frequency by definition: tag their
+        # check-in row if present, otherwise add one.
+        for role in ("net_control", "scribe"):
+            unit = cell(role)
+            if not unit:
+                continue
+            if not unit.isdigit():
+                problems.append(f"net {date}: {role} must be a unit number, got {unit!r}")
+                continue
+            if unit in units:
+                units[unit]["role"] = role
+            else:
+                row = _blank_row(date, unit)
+                row["checkin"] = "Y"
+                row["role"] = role
+                units[unit] = row
+                net_rows.append(row)
+
+        for line in cell("visitors").splitlines():
+            if line.strip():
+                net_rows.append(parse_visitor_line(line, date))
+
+        rows.extend(net_rows)
+
+    if problems:
+        fail("form_responses.csv:\n  " + "\n  ".join(problems))
+    return rows, seen_dates
 
 
 def build_nets(rows, roster_index):
@@ -171,6 +349,18 @@ def build_attendance(rows):
 def main():
     roster_rows = read_csv(OUT / "roster.csv")
     log_rows = read_csv(SRC / "net_log.csv")
+
+    form_path = SRC / "form_responses.csv"
+    if form_path.exists():
+        form_rows, form_dates = load_form_responses(form_path)
+        overlap = form_dates & {r["net_date"] for r in log_rows}
+        if overlap:
+            fail(
+                "nets present in BOTH net_log.csv and form_responses.csv: "
+                f"{sorted(overlap)}"
+            )
+        log_rows += form_rows
+        print(f"form_responses.csv {len(form_dates)} nets, {len(form_rows)} rows")
 
     _, index = load_roster(roster_rows)
     nets = build_nets(log_rows, index)
